@@ -39,11 +39,21 @@ type ImageViewOptions = {
   showGrid?: boolean;
 };
 
+type AttachmentKind = 'image' | 'video' | 'file' | null;
+type UploadedFileData = {
+  url: string;
+  fileName?: string;
+  fileSize?: number;
+  fileMimeType?: string;
+};
+
 type ChatViewMode = 'bubble' | 'memo';
 type TimeFormatMode = 'ampm' | '24h';
 type LockDigit = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9';
 
 const LOCK_DIGITS: LockDigit[] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
+const IMAGE_FILE_EXT_RE = /\.(jpg|jpeg|png|gif|webp|bmp|heic|heif)(\?.*)?$/i;
+const VIDEO_FILE_EXT_RE = /\.(mp4|webm|mov|m4v|avi|mkv)(\?.*)?$/i;
 const TIME_ZONE_OPTIONS = [
   { value: '', label: '기기 자동 (현재 기기 시간대 사용)' },
   { value: 'Asia/Seoul', label: '한국 - 서울' },
@@ -164,6 +174,27 @@ function getMessageSendMeta(preferredTimeZone?: string) {
     senderTimeZone,
     senderLocalTime: getSenderLocalTime(senderTimeZone),
   };
+}
+
+function getAttachmentKind(message: Pick<Message, 'fileUrl' | 'fileName' | 'fileMimeType'>): AttachmentKind {
+  if (!message.fileUrl) return null;
+  const mimeType = message.fileMimeType?.toLowerCase();
+  if (mimeType) {
+    if (mimeType.startsWith('image/')) return 'image';
+    if (mimeType.startsWith('video/')) return 'video';
+    return 'file';
+  }
+  const source = message.fileName ?? message.fileUrl;
+  if (IMAGE_FILE_EXT_RE.test(source)) return 'image';
+  if (VIDEO_FILE_EXT_RE.test(source)) return 'video';
+  return 'file';
+}
+
+function getAttachmentPreviewLabel(message: Pick<Message, 'fileUrl' | 'fileName' | 'fileMimeType'>): string {
+  const kind = getAttachmentKind(message);
+  if (kind === 'image') return '[사진]';
+  if (kind === 'video') return '[동영상]';
+  return '[파일]';
 }
 
 function getValidTimeZone(timeZone?: string): string | undefined {
@@ -319,6 +350,7 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
   const [typingUsers, setTypingUsers] = useState<{ userId: number; username: string }[]>([]);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const documentInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const partialCopyTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -640,15 +672,24 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
       }
       addMessage(roomId, nextMsg);
       // 새 이미지 메시지가 오면 이미지 목록 캐시 무효화
-      if (nextMsg.fileUrl && !/\.(mp4|webm|mov|m4v|avi)(\?.*)?$/i.test(nextMsg.fileUrl)) {
+      if (getAttachmentKind(nextMsg) === 'image') {
         allRoomImagesRef.current = null;
       }
       if (!isOwnMessage && window.electronAPI?.isElectron && document.visibilityState !== 'visible') {
-        const isImageOnly = !nextMsg.content?.trim() && !!nextMsg.fileUrl;
+        const attachmentKind = getAttachmentKind(nextMsg);
+        const isImageOnly = !nextMsg.content?.trim() && attachmentKind === 'image';
+        const isVideoOnly = !nextMsg.content?.trim() && attachmentKind === 'video';
+        const isFileOnly = !nextMsg.content?.trim() && attachmentKind === 'file';
         const theme = oyTheme ? 'oliveyoung' : naverTheme ? 'naver' : 'slr';
         const senderName = nextMsg.sender?.username?.trim() || '새 메시지';
         const roomName = activeRoom?.name?.trim() || '채팅방';
-        const body = isImageOnly ? `${senderName}: 사진을 보냈습니다` : `${senderName}: ${nextMsg.content}`;
+        const body = isImageOnly
+          ? `${senderName}: 사진을 보냈습니다`
+          : isVideoOnly
+            ? `${senderName}: 동영상을 보냈습니다`
+            : isFileOnly
+              ? `${senderName}: 파일을 보냈습니다`
+              : `${senderName}: ${nextMsg.content}`;
         window.electronAPI.notify?.({ title: roomName, body, theme });
       }
       // 페이지가 활성 상태일 때만 읽음 처리 (백그라운드/잠금화면이면 포커스 복귀 시 처리됨)
@@ -1198,6 +1239,9 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
           senderId: sendingReplyTarget.senderId,
           content: sendingReplyTarget.content,
           fileUrl: sendingReplyTarget.fileUrl,
+          fileName: sendingReplyTarget.fileName,
+          fileSize: sendingReplyTarget.fileSize,
+          fileMimeType: sendingReplyTarget.fileMimeType,
           senderTimeZone: sendingReplyTarget.senderTimeZone,
           senderLocalTime: sendingReplyTarget.senderLocalTime,
           createdAt: sendingReplyTarget.createdAt,
@@ -1292,16 +1336,16 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
     });
   }
 
-  async function doUpload(file: File): Promise<string> {
+  async function doUpload(file: File): Promise<UploadedFileData> {
     const compressed = await compressImageFile(file);
     const formData = new FormData();
     formData.append('file', compressed);
     // api(axios) 인스턴스 사용 → 인터셉터가 최신 토큰 자동 주입 + 401 시 refresh 후 재시도
-    const res = await api.post<{ success: boolean; data?: { url: string } }>(
+    const res = await api.post<{ success: boolean; data?: UploadedFileData }>(
       '/messages/upload',
       formData,
     );
-    if (res.data.success && res.data.data?.url) return res.data.data.url;
+    if (res.data.success && res.data.data?.url) return res.data.data;
     throw new Error('업로드에 실패했습니다.');
   }
 
@@ -1310,11 +1354,21 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
     setUploading(true);
     setUploadError('');
     try {
-      const url = await doUpload(file);
+      const uploaded = await doUpload(file);
       // 이미지 업로드 후 캐시 무효화 (새로운 이미지가 갤러리에 표시되도록)
-      allRoomImagesRef.current = null;
+      if (uploaded.fileMimeType?.startsWith('image/')) {
+        allRoomImagesRef.current = null;
+      }
       const socket = getSocket();
-      socket.emit('message:send', { roomId, content: '', fileUrl: url, ...getMessageSendMeta(user?.timeZone) });
+      socket.emit('message:send', {
+        roomId,
+        content: '',
+        fileUrl: uploaded.url,
+        fileName: uploaded.fileName,
+        fileSize: uploaded.fileSize,
+        fileMimeType: uploaded.fileMimeType,
+        ...getMessageSendMeta(user?.timeZone),
+      });
       requestAnimationFrame(() => {
         const el = scrollContainerRef.current;
         if (el) el.scrollTop = el.scrollHeight;
@@ -1341,14 +1395,24 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
     setUploading(true);
     setUploadError('');
     const socket = getSocket();
-    allRoomImagesRef.current = null;
     setUploadProgress(`0/${files.length}`);
     let done = 0;
     await Promise.all(
       files.map(async (file) => {
         try {
-          const url = await doUpload(file);
-          socket.emit('message:send', { roomId, content: '', fileUrl: url, ...getMessageSendMeta(user?.timeZone) });
+          const uploaded = await doUpload(file);
+          if (uploaded.fileMimeType?.startsWith('image/')) {
+            allRoomImagesRef.current = null;
+          }
+          socket.emit('message:send', {
+            roomId,
+            content: '',
+            fileUrl: uploaded.url,
+            fileName: uploaded.fileName,
+            fileSize: uploaded.fileSize,
+            fileMimeType: uploaded.fileMimeType,
+            ...getMessageSendMeta(user?.timeZone),
+          });
           requestAnimationFrame(() => {
             const el = scrollContainerRef.current;
             if (el) el.scrollTop = el.scrollHeight;
@@ -1510,7 +1574,7 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
 
   function getImageItemsFromMessages(sourceMessages: Message[]): RoomImageItem[] {
     return sourceMessages
-      .filter((m) => m.fileUrl && !/\.(mp4|webm|mov|m4v|avi)(\?.*)?$/i.test(m.fileUrl))
+      .filter((m) => getAttachmentKind(m) === 'image' && m.fileUrl)
       .map((m) => ({ url: m.fileUrl!, createdAt: m.createdAt }));
   }
 
@@ -1603,7 +1667,15 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
       }
       const socket = getSocket();
       if (msg.fileUrl) {
-        socket.emit('message:send', { roomId: aRoomId, content: '', fileUrl: msg.fileUrl, ...getMessageSendMeta(user?.timeZone) });
+        socket.emit('message:send', {
+          roomId: aRoomId,
+          content: '',
+          fileUrl: msg.fileUrl,
+          fileName: msg.fileName,
+          fileSize: msg.fileSize,
+          fileMimeType: msg.fileMimeType,
+          ...getMessageSendMeta(user?.timeZone),
+        });
       } else {
         socket.emit('message:send', { roomId: aRoomId, content: msg.content, ...getMessageSendMeta(user?.timeZone) });
       }
@@ -1615,7 +1687,7 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
   async function handleSaveToRoomArchive(msg: Message) {
     setContextMenu(null);
     const content = msg.fileUrl
-      ? `${msg.content?.trim() ? `${msg.content.trim()} ` : ''}[첨부] ${msg.fileUrl}`
+      ? `${msg.content?.trim() ? `${msg.content.trim()} ` : ''}[첨부] ${msg.fileName || msg.fileUrl}`
       : (msg.content ?? '');
     await addRoomArchiveItem(content, { messageId: msg.id, sourceSenderId: msg.senderId });
   }
@@ -1661,6 +1733,9 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
         senderId: fallbackReplyTarget.senderId,
         content: fallbackReplyTarget.content,
         fileUrl: fallbackReplyTarget.fileUrl,
+        fileName: fallbackReplyTarget.fileName,
+        fileSize: fallbackReplyTarget.fileSize,
+        fileMimeType: fallbackReplyTarget.fileMimeType,
         senderTimeZone: fallbackReplyTarget.senderTimeZone,
         senderLocalTime: fallbackReplyTarget.senderLocalTime,
         createdAt: fallbackReplyTarget.createdAt,
@@ -1855,7 +1930,7 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
                   {effectiveReply.sender?.username ?? `사용자${effectiveReply.senderId}`}에게 답장
                 </span>
                 <span className="mt-1 block text-[11px] leading-tight truncate" style={{ color: (!isMine && naverTheme && !naverDark) ? '#666' : 'rgba(255,255,255,0.78)' }}>
-                  {effectiveReply.fileUrl ? '[사진]' : (effectiveReply.content || '[메시지]')}
+                  {effectiveReply.fileUrl ? getAttachmentPreviewLabel(effectiveReply) : (effectiveReply.content || '[메시지]')}
                 </span>
               </button>
             )}
@@ -2559,7 +2634,7 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
                     className="w-full text-left rounded-lg px-3 py-2 transition-opacity hover:opacity-80 active:opacity-60"
                     style={{ background: searchThemeColors.resultBg, border: `1px solid ${searchThemeColors.resultBorder}`, cursor: 'pointer', display: 'block' }}
                     title="해당 메시지로 이동"
-                    aria-label={`${name}의 메시지로 이동: ${msg.content ?? '[이미지]'}`}
+                    aria-label={`${name}의 메시지로 이동: ${msg.content ?? getAttachmentPreviewLabel(msg)}`}
                   >
                     <div className="flex items-center gap-2 mb-0.5">
                       <span className="text-xs font-semibold" style={{ color: isMine ? 'var(--accent)' : searchThemeColors.resultText }}>{name}</span>
@@ -2567,7 +2642,7 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
                       <span className="ml-auto text-xs" style={{ color: searchThemeColors.resultMuted, flexShrink: 0 }}>→ 이동</span>
                     </div>
                     {msg.fileUrl
-                      ? <span className="text-xs" style={{ color: searchThemeColors.resultMuted }}>[이미지]</span>
+                      ? <span className="text-xs" style={{ color: searchThemeColors.resultMuted }}>{getAttachmentPreviewLabel(msg)}</span>
                       : <p className="text-xs whitespace-pre-wrap break-words" style={{ color: searchThemeColors.resultText }}>
                           {searchKeyword.trim()
                             ? (msg.content ?? '').split(new RegExp(`(${searchKeyword.trim()})`, 'gi')).map((part, i) =>
@@ -2790,7 +2865,9 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
             onClick={(e) => e.stopPropagation()}
           >
             <p className="text-xs text-center mb-4 truncate px-2" style={{ color: 'var(--text-muted)' }}>
-              {contextMenu.fileUrl ? '[파일]' : (contextMenu.content ?? '').slice(0, 60)}
+              {contextMenu.fileUrl
+                ? `${getAttachmentPreviewLabel(contextMenu)} ${contextMenu.fileName ?? ''}`.trim()
+                : (contextMenu.content ?? '').slice(0, 60)}
             </p>
             <button
               type="button"
@@ -3212,7 +3289,9 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
                 {replyTarget.sender?.username ?? `사용자${replyTarget.senderId}`}에게 답장
               </p>
               <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                {replyTarget.fileUrl ? '[파일]' : (replyTarget.content || '[메시지]')}
+                {replyTarget.fileUrl
+                  ? `${getAttachmentPreviewLabel(replyTarget)} ${replyTarget.fileName ?? ''}`.trim()
+                  : (replyTarget.content || '[메시지]')}
               </p>
             </div>
             <button
@@ -3225,9 +3304,10 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
             </button>
           </div>
         )}
-        {/* 갤러리 선택: accept="image/*"만 써야 Android에서 갤러리 앱이 열려 다중선택 가능
-            (image/*,video/* 혼용 시 Files 앱이 열려 다중선택 안 됨) / iOS도 사진 보관함 다중선택 지원 */}
+        {/* 사진 선택: Android에서 갤러리 앱 다중 선택 UX 유지를 위해 image/* 유지 */}
         <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden" onChange={handleFileChange} />
+        {/* 일반 첨부파일 선택 */}
+        <input ref={documentInputRef} type="file" accept=".zip,.pdf,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.mp4,.webm,.mov,.m4v,.avi,.mkv,.jpg,.jpeg,.png,.gif,.webp,.bmp,.heic,.heif" multiple className="hidden" onChange={handleFileChange} />
         <form onSubmit={sendMessage} className="flex items-end gap-2 rounded-xl px-4 py-3" style={{ background: 'var(--input-bg)', padding: isMobile ? '10px 12px' : undefined }}>
           {/* 사진첩 버튼 */}
           <button
@@ -3247,6 +3327,17 @@ export function ChatWindow({ roomId, onLeave, onImageView, naverTheme, naverDark
             ) : (
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
             )}
+          </button>
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => documentInputRef.current?.click()}
+            className="flex-shrink-0 rounded-lg p-1.5 transition-all"
+            style={{ color: uploading ? '#57f287' : 'var(--text-muted)', background: 'transparent' }}
+            title="파일 첨부"
+            aria-label="파일 첨부"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21.44 11.05l-8.49 8.49a6 6 0 01-8.49-8.49l8.49-8.49a4 4 0 015.66 5.66l-8.5 8.48a2 2 0 11-2.82-2.82l7.79-7.78"/></svg>
           </button>
 
           <textarea

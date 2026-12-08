@@ -257,7 +257,7 @@ export function registerSocketHandlers(io: ChatServer) {
     });
 
     // ── 메시지 전송 ─────────────────────────────────────────────
-    socket.on('message:send', async ({ roomId, content, fileUrl, replyToId, senderTimeZone, senderLocalTime }) => {
+    socket.on('message:send', async ({ roomId, content, fileUrl, fileName, fileSize, fileMimeType, replyToId, senderTimeZone, senderLocalTime }) => {
       // 멤버 권한 검증
       const member = await prisma.roomMember.findUnique({
         where: { userId_roomId: { userId, roomId } },
@@ -300,6 +300,9 @@ export function registerSocketHandlers(io: ChatServer) {
           senderId: userId,
           content: sanitizedContent,
           fileUrl,
+          fileName: fileName?.trim() || null,
+          fileSize: typeof fileSize === 'number' && fileSize >= 0 ? Math.floor(fileSize) : null,
+          fileMimeType: fileMimeType?.trim() || null,
           replyToId: validReplyToId,
           senderTimeZone: normalizedSenderTimeZone,
           senderLocalTime: normalizedSenderLocalTime,
@@ -313,6 +316,9 @@ export function registerSocketHandlers(io: ChatServer) {
               senderId: true,
               content: true,
               fileUrl: true,
+              fileName: true,
+              fileSize: true,
+              fileMimeType: true,
               senderTimeZone: true,
               senderLocalTime: true,
               createdAt: true,
@@ -338,6 +344,9 @@ export function registerSocketHandlers(io: ChatServer) {
         senderId: message.senderId,
         content: message.content,
         fileUrl: message.fileUrl ?? undefined,
+        fileName: message.fileName ?? undefined,
+        fileSize: message.fileSize ?? undefined,
+        fileMimeType: message.fileMimeType ?? undefined,
         replyToId: message.replyToId ?? undefined,
         senderTimeZone: message.senderTimeZone ?? undefined,
         senderLocalTime: message.senderLocalTime ?? undefined,
@@ -355,6 +364,9 @@ export function registerSocketHandlers(io: ChatServer) {
               senderId: message.replyTo.senderId,
               content: message.replyTo.content,
               fileUrl: message.replyTo.fileUrl ?? undefined,
+              fileName: message.replyTo.fileName ?? undefined,
+              fileSize: message.replyTo.fileSize ?? undefined,
+              fileMimeType: message.replyTo.fileMimeType ?? undefined,
               senderTimeZone: message.replyTo.senderTimeZone ?? undefined,
               senderLocalTime: message.replyTo.senderLocalTime ?? undefined,
               createdAt: message.replyTo.createdAt.toISOString(),

@@ -6,6 +6,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { emitMessageUpdated } from '../lib/chat-io';
 import { editMessageContent } from '../lib/message-edit';
+import {
+  ALLOWED_ATTACHMENT_EXTS,
+  getAttachmentKind,
+  getExtensionFromFilename,
+  getMimeTypeForExtension,
+  sanitizeOriginalFileName,
+} from '../lib/file-attachments';
 
 const PAGE_SIZE = 50;
 
@@ -45,13 +52,6 @@ function extractMeta(html: string, propKey: string, attrName = 'property'): stri
   }
   return undefined;
 }
-const ALLOWED_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.mp4', '.webm', '.mov', '.m4v']);
-const EXT_MIME: Record<string, string> = {
-  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-  '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp',
-  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/mp4',
-};
-
 export async function messageRoutes(app: FastifyInstance) {
   // ── 이하 모든 인증 필요 라우트를 별도 자식 스코프에 격리 ─────
   // 파일 서빙(/file/:filename)은 index.ts 루트 레벨에서 직접 등록됨 (인증 우회 보장)
@@ -60,24 +60,36 @@ export async function messageRoutes(app: FastifyInstance) {
   await app.register(async (auth) => {
     auth.addHook('preHandler', requireAuth);
 
-  // ── 이미지 업로드 ─────────────────────────────────────────────
+  // ── 파일 업로드 ─────────────────────────────────────────────
   auth.post('/upload', async (req, reply) => {
     const userId = (req.user as { sub: number }).sub;
     const data = await req.file();
     if (!data) return reply.status(400).send({ success: false, error: 'No file' });
 
-    const ext = path.extname(data.filename).toLowerCase();
-    if (!ALLOWED_EXTS.has(ext)) {
-      return reply.status(400).send({ success: false, error: '이미지 또는 동영상 파일만 업로드 가능합니다' });
+    const originalName = sanitizeOriginalFileName(data.filename);
+    const ext = getExtensionFromFilename(originalName);
+    if (!ALLOWED_ATTACHMENT_EXTS.has(ext)) {
+      return reply.status(400).send({ success: false, error: '허용되지 않은 파일 형식입니다.' });
     }
 
     const uploadDir = path.join(process.cwd(), 'uploads');
     await fs.promises.mkdir(uploadDir, { recursive: true });
     const uniqueName = `${Date.now()}-${userId}${ext}`;
-    await pipeline(data.file, fs.createWriteStream(path.join(uploadDir, uniqueName)));
+    const uploadPath = path.join(uploadDir, uniqueName);
+    await pipeline(data.file, fs.createWriteStream(uploadPath));
+    const stat = await fs.promises.stat(uploadPath);
+    const normalizedMimeType = data.mimetype || getMimeTypeForExtension(ext) || 'application/octet-stream';
 
     const baseUrl = process.env.BASE_URL ?? 'https://15.164.117.143.nip.io';
-    return reply.send({ success: true, data: { url: `${baseUrl}/api/messages/file/${uniqueName}` } });
+    return reply.send({
+      success: true,
+      data: {
+        url: `${baseUrl}/api/messages/file/${uniqueName}`,
+        fileName: originalName,
+        fileSize: stat.size,
+        fileMimeType: normalizedMimeType,
+      },
+    });
   });
 
   // ── 메시지 목록 (무한 스크롤: cursor 기반) ─────────────────────
@@ -103,6 +115,9 @@ export async function messageRoutes(app: FastifyInstance) {
           senderId: true,
           content: true,
           fileUrl: true,
+          fileName: true,
+          fileSize: true,
+          fileMimeType: true,
           senderTimeZone: true,
           senderLocalTime: true,
           createdAt: true,
@@ -238,6 +253,9 @@ export async function messageRoutes(app: FastifyInstance) {
           senderId: true,
           content: true,
           fileUrl: true,
+          fileName: true,
+          fileSize: true,
+          fileMimeType: true,
           senderTimeZone: true,
           senderLocalTime: true,
           createdAt: true,
@@ -288,12 +306,12 @@ export async function messageRoutes(app: FastifyInstance) {
 
     const msgs = await prisma.message.findMany({
       where: { roomId: Number(roomId), fileUrl: { not: null } },
-      select: { fileUrl: true, createdAt: true },
+      select: { fileUrl: true, fileName: true, fileMimeType: true, createdAt: true },
       orderBy: { id: 'desc' },
     });
 
     const imageItems = msgs
-      .filter((m) => m.fileUrl && !/\.(mp4|webm|mov|m4v|avi)(\?.*)?$/i.test(m.fileUrl))
+      .filter((m) => m.fileUrl && getAttachmentKind(m) === 'image')
       .map((m) => ({ url: m.fileUrl!, createdAt: m.createdAt }));
     const images = imageItems.map((item) => item.url);
 
@@ -312,12 +330,12 @@ export async function messageRoutes(app: FastifyInstance) {
 
     const msgs = await prisma.message.findMany({
       where: { roomId: Number(roomId), fileUrl: { not: null } },
-      select: { fileUrl: true, createdAt: true },
+      select: { fileUrl: true, fileName: true, fileMimeType: true, createdAt: true },
       orderBy: { id: 'desc' },
     });
 
     const videoItems = msgs
-      .filter((m) => m.fileUrl && /\.(mp4|webm|mov|m4v|avi)(\?.*)?$/i.test(m.fileUrl))
+      .filter((m) => m.fileUrl && getAttachmentKind(m) === 'video')
       .map((m) => ({ url: m.fileUrl!, createdAt: m.createdAt }));
 
     return reply.send({ success: true, data: { videoItems } });

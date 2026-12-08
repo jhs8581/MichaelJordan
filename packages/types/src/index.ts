@@ -49,6 +49,9 @@ export interface Message {
   senderId: number;
   content: string;
   fileUrl?: string;
+  fileName?: string;
+  fileSize?: number;
+  fileMimeType?: string;
   replyToId?: number;
   replyTo?: MessageReplyPreview;
   senderTimeZone?: string;
@@ -63,6 +66,9 @@ export interface MessageReplyPreview {
   senderId: number;
   content: string;
   fileUrl?: string;
+  fileName?: string;
+  fileSize?: number;
+  fileMimeType?: string;
   senderTimeZone?: string;
   senderLocalTime?: string;
   createdAt: string;
@@ -158,7 +164,17 @@ export interface ServerToClientEvents {
 }
 
 export interface ClientToServerEvents {
-  'message:send': (payload: { roomId: number; content: string; fileUrl?: string; replyToId?: number; senderTimeZone?: string; senderLocalTime?: string }) => void;
+  'message:send': (payload: {
+    roomId: number;
+    content: string;
+    fileUrl?: string;
+    fileName?: string;
+    fileSize?: number;
+    fileMimeType?: string;
+    replyToId?: number;
+    senderTimeZone?: string;
+    senderLocalTime?: string;
+  }) => void;
   'message:edit': (payload: { messageId: number; content: string }) => void;
   'message:read': (payload: { roomId: number; messageId: number }) => void;
   'message:delete': (payload: { messageId: number }) => void;

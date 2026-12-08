@@ -4,6 +4,8 @@ import { useAuthStore } from '@/store/auth';
 
 const URL_REGEX = /(https?:\/\/[^\s<]+)/g;
 const URL_TEST = /^https?:\/\//;
+const IMAGE_FILE_EXT_RE = /\.(jpg|jpeg|png|gif|webp|bmp|heic|heif)(\?.*)?$/i;
+const VIDEO_FILE_EXT_RE = /\.(mp4|webm|mov|m4v|avi|mkv)(\?.*)?$/i;
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL ?? '') + '/api';
 
@@ -113,11 +115,42 @@ interface Props {
   onJumpToMessage?: (messageId: number) => void;
 }
 
-function isVideoUrl(url: string): boolean {
-  return /\.(mp4|webm|mov|m4v|avi)(\?.*)?$/i.test(url);
+type AttachmentKind = 'image' | 'video' | 'file' | null;
+
+function getAttachmentKind(input: Pick<Message, 'fileUrl' | 'fileName' | 'fileMimeType'>): AttachmentKind {
+  if (!input.fileUrl) return null;
+  const mimeType = input.fileMimeType?.toLowerCase();
+  if (mimeType) {
+    if (mimeType.startsWith('image/')) return 'image';
+    if (mimeType.startsWith('video/')) return 'video';
+    return 'file';
+  }
+  const source = input.fileName ?? input.fileUrl;
+  if (IMAGE_FILE_EXT_RE.test(source)) return 'image';
+  if (VIDEO_FILE_EXT_RE.test(source)) return 'video';
+  return 'file';
 }
 
-async function handleDownload(url: string, e: React.MouseEvent<HTMLAnchorElement>) {
+function formatFileSize(fileSize?: number): string {
+  if (typeof fileSize !== 'number' || fileSize < 0) return '';
+  if (fileSize < 1024) return `${fileSize}B`;
+  if (fileSize < 1024 * 1024) return `${(fileSize / 1024).toFixed(1)}KB`;
+  if (fileSize < 1024 * 1024 * 1024) return `${(fileSize / (1024 * 1024)).toFixed(1)}MB`;
+  return `${(fileSize / (1024 * 1024 * 1024)).toFixed(1)}GB`;
+}
+
+function getFileNameFromUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const raw = parsed.pathname.split('/').pop() || 'download';
+    return decodeURIComponent(raw);
+  } catch {
+    const raw = url.split('/').pop() || 'download';
+    return raw.split('?')[0];
+  }
+}
+
+async function handleDownload(url: string, fallbackName: string | undefined, e: React.MouseEvent<HTMLAnchorElement>) {
   e.preventDefault();
   e.stopPropagation();
   
@@ -127,10 +160,7 @@ async function handleDownload(url: string, e: React.MouseEvent<HTMLAnchorElement
     const blobUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = blobUrl;
-    
-    // 파일명 생성 (확장자 추출)
-    const extension = url.split('.').pop()?.split('?')[0] || 'jpg';
-    link.download = `image_${Date.now()}.${extension}`;
+    link.download = (fallbackName && fallbackName.trim()) || getFileNameFromUrl(url);
     
     document.body.appendChild(link);
     link.click();
@@ -165,6 +195,9 @@ export function MessageBubble({ message, isMine, isConsecutive, timeFormat, show
   // 보낸 사람 본인을 제외한 읽음 수 (본인 읽음은 항상 있어서 무조건 읽음으로 표시되는 버그 방지)
   const readCount = (message.reads ?? []).filter((r) => r.userId !== message.senderId).length;
   const firstUrl = !message.fileUrl ? extractFirstUrl(message.content ?? '') : null;
+  const attachmentKind = getAttachmentKind(message);
+  const attachmentName = message.fileName || (message.fileUrl ? getFileNameFromUrl(message.fileUrl) : '');
+  const attachmentSize = formatFileSize(message.fileSize);
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const longPressedRef = useRef(false);
@@ -322,13 +355,15 @@ export function MessageBubble({ message, isMine, isConsecutive, timeFormat, show
                   {message.replyTo.sender?.username ?? `사용자${message.replyTo.senderId}`}에게 답장
                 </p>
                 <p style={{ fontSize: 11, lineHeight: 1.3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: ((!isMine && naverTheme && !naverDark) || (!isMine && oyTheme && !oyDark)) ? '#666' : 'rgba(255,255,255,0.78)' }}>
-                  {message.replyTo.fileUrl ? '[사진]' : (message.replyTo.content || '[메시지]')}
+                  {message.replyTo.fileUrl
+                    ? (message.replyTo.fileName ?? (getAttachmentKind(message.replyTo) === 'video' ? '[동영상]' : getAttachmentKind(message.replyTo) === 'image' ? '[사진]' : '[파일]'))
+                    : (message.replyTo.content || '[메시지]')}
                 </p>
               </div>
             )}
 
             {message.fileUrl ? (
-              isVideoUrl(message.fileUrl) ? (
+              attachmentKind === 'video' ? (
                 <div style={{ position: 'relative' }}>
                   <video
                     src={message.fileUrl}
@@ -341,7 +376,31 @@ export function MessageBubble({ message, isMine, isConsecutive, timeFormat, show
                   <a
                     href={message.fileUrl}
                     download
-                    onClick={(e) => handleDownload(message.fileUrl!, e)}
+                    onClick={(e) => handleDownload(message.fileUrl!, message.fileName, e)}
+                    style={{
+                      position: 'absolute', bottom: 6, right: 6,
+                      background: 'rgba(0,0,0,0.55)', borderRadius: 8, padding: '3px 6px',
+                      color: '#fff', fontSize: 11, textDecoration: 'none', lineHeight: 1,
+                      cursor: 'pointer',
+                    }}
+                    title="다운로드"
+                  >
+                    ↓
+                  </a>
+                </div>
+              ) : attachmentKind === 'image' ? (
+                <div style={{ position: 'relative' }}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={message.fileUrl}
+                    alt="이미지"
+                    onClick={() => onImageClick?.(message.fileUrl!)}
+                    style={{ maxWidth: 220, maxHeight: 260, borderRadius: 14, display: 'block', objectFit: 'cover', cursor: onImageClick ? 'zoom-in' : 'default' }}
+                  />
+                  <a
+                    href={message.fileUrl}
+                    download
+                    onClick={(e) => handleDownload(message.fileUrl!, message.fileName, e)}
                     style={{
                       position: 'absolute', bottom: 6, right: 6,
                       background: 'rgba(0,0,0,0.55)', borderRadius: 8, padding: '3px 6px',
@@ -354,29 +413,29 @@ export function MessageBubble({ message, isMine, isConsecutive, timeFormat, show
                   </a>
                 </div>
               ) : (
-                <div style={{ position: 'relative' }}>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={message.fileUrl}
-                    alt="이미지"
-                    onClick={() => onImageClick?.(message.fileUrl!)}
-                    style={{ maxWidth: 220, maxHeight: 260, borderRadius: 14, display: 'block', objectFit: 'cover', cursor: onImageClick ? 'zoom-in' : 'default' }}
-                  />
-                  <a
-                    href={message.fileUrl}
-                    download
-                    onClick={(e) => handleDownload(message.fileUrl!, e)}
-                    style={{
-                      position: 'absolute', bottom: 6, right: 6,
-                      background: 'rgba(0,0,0,0.55)', borderRadius: 8, padding: '3px 6px',
-                      color: '#fff', fontSize: 11, textDecoration: 'none', lineHeight: 1,
-                      cursor: 'pointer',
-                    }}
-                    title="다운로드"
-                  >
-                    ↓
-                  </a>
-                </div>
+                <a
+                  href={message.fileUrl}
+                  download
+                  onClick={(e) => handleDownload(message.fileUrl!, message.fileName, e)}
+                  style={{
+                    display: 'block',
+                    minWidth: 220,
+                    maxWidth: 260,
+                    borderRadius: 12,
+                    padding: '10px 12px',
+                    background: isMine ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.08)',
+                    color: isMine ? '#fff' : 'var(--text-primary)',
+                    textDecoration: 'none',
+                  }}
+                  title="파일 다운로드"
+                >
+                  <p style={{ fontSize: 12, fontWeight: 700, lineHeight: 1.4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    📎 {attachmentName || '첨부파일'}
+                  </p>
+                  <p style={{ fontSize: 11, opacity: 0.8, marginTop: 2, lineHeight: 1.3 }}>
+                    {attachmentSize || '다운로드'}
+                  </p>
+                </a>
               )
             ) : <>
                 {renderMessageContent(message.content ?? '')}

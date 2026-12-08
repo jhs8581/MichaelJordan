@@ -7,6 +7,7 @@ import { Server } from 'socket.io';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ServerToClientEvents, ClientToServerEvents } from '@chat/types';
+import { ATTACHMENT_EXT_MIME, getAttachmentKind } from './lib/file-attachments';
 
 import { prisma } from './lib/prisma';
 import { nowKST } from './lib/prisma';
@@ -68,21 +69,22 @@ async function main() {
   });
 
   // ── 파일 서빙 (인증 불필요, 루트 레벨에서 직접 등록) ─────────────
-  const EXT_MIME: Record<string, string> = {
-    '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-    '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp',
-    '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/mp4',
-  };
   app.get('/api/messages/file/:filename', async (req, reply) => {
     const { filename } = req.params as { filename: string };
-    if (!/^[a-zA-Z0-9_\-]+\.[a-zA-Z0-9]{2,5}$/.test(filename)) {
+    if (!/^[a-zA-Z0-9_\-]+\.[a-zA-Z0-9]{2,10}$/.test(filename)) {
       return reply.status(400).send({ error: 'Invalid filename' });
     }
     const filePath = path.join(process.cwd(), 'uploads', filename);
     try {
       const stat = await fs.promises.stat(filePath);
       const ext = path.extname(filename).toLowerCase();
-      const mimeType = EXT_MIME[ext] ?? 'application/octet-stream';
+      const mimeType = ATTACHMENT_EXT_MIME[ext] ?? 'application/octet-stream';
+      const attachmentKind = getAttachmentKind({ fileName: filename, fileMimeType: mimeType });
+      if (attachmentKind === 'file') {
+        reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+      } else {
+        reply.header('Content-Disposition', `inline; filename="${filename}"`);
+      }
       const fileSize = stat.size;
       const rangeHeader = (req.headers as Record<string, string | undefined>)['range'];
       if (rangeHeader) {

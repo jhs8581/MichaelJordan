@@ -73,6 +73,9 @@ model Message {
   senderId        Int
   content         String        @db.NVarChar(Max)
   fileUrl         String?       @db.NVarChar(500)
+  fileName        String?       @db.NVarChar(255)
+  fileSize        Int?
+  fileMimeType    String?       @db.NVarChar(100)
   createdAt       DateTime      @default(now())
   senderTimeZone  String?       @db.NVarChar(100)
   senderLocalTime String?       @db.NVarChar(16)

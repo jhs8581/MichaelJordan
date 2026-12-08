@@ -113,7 +113,7 @@ Windows 데스크톱 앱을 단일 코드베이스로 지원하는 멀티플랫�
   - 실시간 메시지 전송 (WebSocket)
   - 읽음 확인 (Read Receipt)
   - 메시지 이모지 반응
-  - 파일/이미지 첨부 (S3 또는 Lightsail Object Storage)
+  - 파일 첨부 (이미지/동영상/문서/압축파일: jpg,png,gif,webp,mp4,webm,mov,mkv,pdf,zip,docx,xlsx,pptx,txt,csv)
   - 메시지 검색
 
   [알림]
@@ -191,7 +191,7 @@ Windows 데스크톱 앱을 단일 코드베이스로 지원하는 멀티플랫�
   └── GitHub Actions 자동 빌드 (.msi 배포)
 
   Phase 5 - 고도화
-  ├── 파일/이미지 첨부 (Object Storage)
+  ├── 파일 첨부 (이미지/동영상/문서/압축파일, Object Storage)
   ├── 메시지 검색
   ├── 이모지 반응
   └── 소셜 로그인 (OAuth)
