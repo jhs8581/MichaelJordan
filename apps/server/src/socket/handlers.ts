@@ -278,8 +278,51 @@ export function registerSocketHandlers(io: ChatServer) {
       const normalizedSenderLocalTime = typeof senderLocalTime === 'string' && /^\d{2}:\d{2}$/.test(senderLocalTime)
         ? senderLocalTime
         : getLocalTimeForTimeZone(normalizedSenderTimeZone);
+      
+      // 파일 메타데이터 검증: fileUrl은 socket을 통해 직접 전송되면 안됨
+      let validFileUrl: string | null = null;
+      let validFileName: string | null = null;
+      let validFileSize: number | null = null;
+      let validFileMimeType: string | null = null;
+      
+      if (fileUrl) {
+        // fileUrl은 반드시 /api/messages/file/ 형태로 서버에서 발급한 URL이어야 함
+        const baseUrl = process.env.BASE_URL;
+        if (baseUrl && fileUrl.startsWith(baseUrl + '/api/messages/file/')) {
+          validFileUrl = fileUrl;
+          
+          // fileName 검증: 허용된 확장자만 수용
+          if (fileName && typeof fileName === 'string') {
+            const { getExtensionFromFilename } = await import('../lib/file-attachments');
+            const { ALLOWED_ATTACHMENT_EXTS, sanitizeOriginalFileName } = await import('../lib/file-attachments');
+            const sanitized = sanitizeOriginalFileName(fileName);
+            const ext = getExtensionFromFilename(sanitized);
+            if (ALLOWED_ATTACHMENT_EXTS.has(ext)) {
+              validFileName = sanitized;
+            }
+          }
+          
+          // fileSize 검증: 0 이상 50MB 이하
+          const MAX_FILE_SIZE = 50 * 1024 * 1024;
+          if (typeof fileSize === 'number' && fileSize >= 0 && fileSize <= MAX_FILE_SIZE) {
+            validFileSize = Math.floor(fileSize);
+          }
+          
+          // fileMimeType 검증: 허용된 MIME 타입만 수용
+          if (fileMimeType && typeof fileMimeType === 'string') {
+            const { ATTACHMENT_EXT_MIME } = await import('../lib/file-attachments');
+            const normalizedMimeType = fileMimeType.trim().toLowerCase();
+            if (Object.values(ATTACHMENT_EXT_MIME).includes(normalizedMimeType)) {
+              validFileMimeType = normalizedMimeType;
+            }
+          }
+        } else {
+          console.warn('[message:send] fileUrl validation failed - invalid URL format or base URL mismatch');
+        }
+      }
+      
       // 이미지 전용 메시지는 빈 content 허용
-      if (!sanitizedContent && !fileUrl) return;
+      if (!sanitizedContent && !validFileUrl) return;
 
       let validReplyToId: number | undefined;
       if (replyToId) {
@@ -299,10 +342,10 @@ export function registerSocketHandlers(io: ChatServer) {
           roomId,
           senderId: userId,
           content: sanitizedContent,
-          fileUrl,
-          fileName: fileName?.trim() || null,
-          fileSize: typeof fileSize === 'number' && fileSize >= 0 ? Math.floor(fileSize) : null,
-          fileMimeType: fileMimeType?.trim() || null,
+          fileUrl: validFileUrl,
+          fileName: validFileName,
+          fileSize: validFileSize,
+          fileMimeType: validFileMimeType,
           replyToId: validReplyToId,
           senderTimeZone: normalizedSenderTimeZone,
           senderLocalTime: normalizedSenderLocalTime,

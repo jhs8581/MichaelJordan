@@ -36,6 +36,19 @@ function isAllowedOrigin(origin: string | undefined): boolean {
 }
 
 async function main() {
+  // 환경변수 검증
+  const baseUrl = process.env.BASE_URL;
+  const isProduction = process.env.NODE_ENV === 'production';
+  
+  if (!baseUrl) {
+    if (isProduction) {
+      console.error('[FATAL] BASE_URL environment variable is not set. This is required for file serving.');
+      process.exit(1);
+    } else {
+      console.warn('[WARN] BASE_URL is not configured. File upload endpoint will return 500 errors.');
+    }
+  }
+
   const app = Fastify({ logger: true });
 
   // ── Plugins ────────────────────────────────────────────────────

@@ -80,7 +80,10 @@ export async function messageRoutes(app: FastifyInstance) {
     const stat = await fs.promises.stat(uploadPath);
     const normalizedMimeType = data.mimetype || getMimeTypeForExtension(ext) || 'application/octet-stream';
 
-    const baseUrl = process.env.BASE_URL ?? 'https://15.164.117.143.nip.io';
+    const baseUrl = process.env.BASE_URL;
+    if (!baseUrl) {
+      return reply.status(500).send({ success: false, error: 'Server configuration error: BASE_URL not set' });
+    }
     return reply.send({
       success: true,
       data: {
